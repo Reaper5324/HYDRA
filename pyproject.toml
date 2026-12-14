@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hydra-orchestration"
+version = "0.1.0"
+description = "A local, approval-driven multi-agent orchestration runtime."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "keyring>=25",
+    "pydantic>=2.10",
+    "typer>=0.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.14",
+    "ruff>=0.9",
+]
+
+[project.scripts]
+hydra = "hydra_system.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hydra_system"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
