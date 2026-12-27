@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import tomllib
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -20,7 +23,9 @@ from hydra_system.credentials import (
     delete_provider_credential,
     store_provider_credential,
 )
+from hydra_system.domain.errors import HydraError
 from hydra_system.paths import config_path
+from hydra_system.services.task_service import TaskService
 
 app = typer.Typer(
     name="hydra",
@@ -30,8 +35,10 @@ app = typer.Typer(
 )
 config_app = typer.Typer(help="Inspect and validate HYDRA configuration.", no_args_is_help=True)
 credential_app = typer.Typer(help="Manage provider credentials securely.", no_args_is_help=True)
+task_app = typer.Typer(help="Create and manage local HYDRA tasks.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(credential_app, name="credential")
+app.add_typer(task_app, name="task")
 
 
 def _fail(message: str) -> None:
@@ -119,6 +126,122 @@ def credential_delete(
         typer.echo(f"Deleted {provider.value} credential from Windows Credential Manager.")
     else:
         typer.echo(f"No stored credential found for {provider.value}.")
+
+
+@task_app.command("start")
+def task_start(
+    objective: Annotated[str, typer.Argument(help="The operator's task objective.")],
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Existing directory agents may work in later phases."),
+    ],
+) -> None:
+    """Create a durable task without contacting a model provider."""
+    try:
+        task = TaskService().create_task(objective, workspace)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Created task {task.id}")
+    typer.echo(f"Status: {task.status.value}")
+    typer.echo(f"Workspace: {task.workspace_root}")
+
+
+@task_app.command("list")
+def task_list(
+    limit: Annotated[int, typer.Option(min=1, max=200, help="Maximum tasks to display.")] = 50,
+    offset: Annotated[int, typer.Option(min=0, help="Number of tasks to skip.")] = 0,
+) -> None:
+    """List durable tasks, newest update first."""
+    try:
+        tasks = TaskService().list_tasks(limit=limit, offset=offset)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    if not tasks:
+        typer.echo("No tasks found.")
+        return
+    typer.echo("ID                                   STATUS                 VERSION OBJECTIVE")
+    for task in tasks:
+        objective = " ".join(task.objective.split())
+        if len(objective) > 72:
+            objective = objective[:69] + "..."
+        typer.echo(
+            f"{task.id:<36} {task.status.value:<22} {task.current_version:>7} {objective}"
+        )
+
+
+@task_app.command("show")
+def task_show(
+    task_id: Annotated[str, typer.Argument(help="Task ID to display.")],
+) -> None:
+    """Show a task, its current committed state, and its ordered audit events."""
+    try:
+        service = TaskService()
+        task = service.get_task(task_id)
+        state = service.get_current_state(task_id)
+        events = service.list_events(task_id)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    output = {
+        "id": task.id,
+        "objective": task.objective,
+        "workspace_root": task.workspace_root,
+        "status": task.status.value,
+        "current_version": task.current_version,
+        "created_at": task.created_at.isoformat(),
+        "updated_at": task.updated_at.isoformat(),
+        "state": {
+            "version": state.version,
+            "parent_version": state.parent_version,
+            "summary": state.summary,
+            "data": state.state,
+        },
+        "events": [
+            {
+                "id": event.id,
+                "sequence": event.sequence,
+                "type": event.event_type,
+                "timestamp": event.timestamp.isoformat(),
+                "payload": event.payload,
+            }
+            for event in events
+        ],
+    }
+    typer.echo(json.dumps(output, indent=2, ensure_ascii=False))
+
+
+@task_app.command("cancel")
+def task_cancel(
+    task_id: Annotated[str, typer.Argument(help="Task ID to cancel.")],
+) -> None:
+    """Cancel a task that has not reached a terminal state."""
+    try:
+        task = TaskService().cancel_task(task_id)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Task {task.id} is {task.status.value}.")
+
+
+@task_app.command("delete")
+def task_delete(
+    task_id: Annotated[str, typer.Argument(help="Task ID whose local history to delete.")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt.")] = False,
+) -> None:
+    """Permanently delete a task's HYDRA records; workspace files are untouched."""
+    try:
+        service = TaskService()
+        task = service.get_task(task_id)
+        if not yes:
+            typer.confirm(
+                f"Delete task {task.id} and its HYDRA history? Workspace files will not be changed.",
+                abort=True,
+            )
+        deleted = service.delete_task(task.id)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    if deleted:
+        typer.echo(f"Deleted task {task_id} and its HYDRA history.")
+    else:
+        _fail(f"Task not found: {task_id}")
 
 
 @app.command()

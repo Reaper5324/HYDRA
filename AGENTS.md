@@ -10,3 +10,5 @@
   installed. Do not install dependencies globally.
 - Before completing a change, report which checks were run. Do not use live provider credentials
   for routine development checks.
+- Maintain the root `CHANGELOG.md`: add one concise, dated entry per coding session with phase,
+  changes, checks/results, and the next concrete item. Put the newest entry first.

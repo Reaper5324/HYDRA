@@ -35,7 +35,7 @@ neighboring `ARTEX/` project.
 | Phase | Outcome | Depends on | Status |
 |---|---|---|---|
 | 1. Project foundation | Installable CLI, typed config, secure credential boundary | None | **Implemented** |
-| 2. Durable task store | SQLite schema, migrations, repositories, task lifecycle | Phase 1 | Planned |
+| 2. Durable task store | SQLite schema, migrations, repositories, task lifecycle | Phase 1 | **Implemented** |
 | 3. Sequential agent runtime | Persisted Planner/Builder/Reviewer loop and recovery points | Phase 2 | Planned |
 | 4. Model providers | Ollama, Groq, and OpenAI adapters with per-role routing | Phase 3 | Planned |
 | 5. Workspace tools and approvals | Safe reads, staged edits, durable approval decisions | Phase 4 | Planned |
@@ -71,6 +71,8 @@ are not present yet.
 
 ## Phase 2 — Durable task store and task lifecycle
 
+**Status: Implemented**
+
 ### Goal
 
 Make tasks, state versions, and audit events survive process restarts before connecting any models.
@@ -98,9 +100,10 @@ Make tasks, state versions, and audit events survive process restarts before con
 5. Add domain types in `domain/`: `TaskStatus` (`created`, `running`, `awaiting_approval`,
    `needs_operator_review`, `completed`, `failed`, `cancelled`), `Task`, `StateVersion`, and `AuditEvent`. Keep DB row
    conversion inside repository modules.
-6. Add `storage/task_repository.py` with create/get/list/update-status/delete methods and
-   `storage/event_repository.py` with append/list operations. Event appends must allocate a
-   per-task sequence and insert atomically; repeated event IDs must not create duplicate events.
+6. Add `storage/task_repository.py`, `storage/state_repository.py`, and
+   `storage/event_repository.py` with row conversion kept inside repositories. Event appends must
+   allocate a per-task sequence and insert atomically; repeated event IDs with identical content
+   return the existing event, while reuse with different content raises a typed error.
 7. Add `hydra task start|list|show|cancel|delete` CLI commands. `start` requires a non-empty
    objective and an existing workspace directory, canonicalizes the path, and creates the task and
    initial state version in one transaction. Do not call providers in this phase.

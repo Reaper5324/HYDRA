@@ -9,6 +9,12 @@ versioned task state. Read [`DESIGN.MD`](DESIGN.MD) for architecture and
 Phase 1 provides an installable Python package, initial configuration, configuration validation,
 and secure provider credential storage. Task execution and provider calls are added in later phases.
 
+## Phase 2: durable task store
+
+Phase 2 provides the SQLite task store, versioned migrations, task lifecycle transitions, ordered
+audit events, and local `hydra task` commands. Tasks and their initial state are persisted without
+calling model providers or executing tools.
+
 ### Requirements
 
 - Windows
@@ -40,6 +46,22 @@ uv run hydra config show
 HYDRA stores its configuration under `%LOCALAPPDATA%\HYDRA\config.toml` by default. Set
 `HYDRA_CONFIG` to use another config file. Configuration never stores provider secrets.
 
+## Task lifecycle
+
+The first task command initializes `%LOCALAPPDATA%\HYDRA\hydra.sqlite3` and its schema.
+
+```powershell
+hydra task start --workspace C:\path\to\workspace "Describe the objective"
+hydra task list
+hydra task show TASK_ID
+hydra task cancel TASK_ID
+hydra task delete TASK_ID
+```
+
+Task history deletion is permanent and does not change files in the selected workspace. Use
+`hydra task delete --help` for the explicit `--yes` automation option. Phase 2 persists tasks but
+does not call model providers or execute tools.
+
 ### Store a provider credential
 
 ```powershell
@@ -62,4 +84,11 @@ hydra config show
 hydra config validate
 hydra credential set PROVIDER
 hydra credential delete PROVIDER
+hydra task start --workspace PATH OBJECTIVE
+hydra task list
+hydra task show TASK_ID
+hydra task cancel TASK_ID
+hydra task delete TASK_ID
 ```
+
+Run the offline behavior checks with `python -m pytest` from the activated project environment.

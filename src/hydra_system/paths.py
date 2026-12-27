@@ -31,3 +31,8 @@ def config_path() -> Path:
     if override:
         return Path(override).expanduser()
     return data_directory() / "config.toml"
+
+
+def database_path() -> Path:
+    """Return the local task database path."""
+    return data_directory() / "hydra.sqlite3"
