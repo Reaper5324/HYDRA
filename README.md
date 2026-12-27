@@ -7,13 +7,22 @@ versioned task state. Read [`DESIGN.MD`](DESIGN.MD) for architecture and
 ## Phase 1: project foundation
 
 Phase 1 provides an installable Python package, initial configuration, configuration validation,
-and secure provider credential storage. Task execution and provider calls are added in later phases.
+and secure provider credential storage. Task execution arrives in Phase 3 with a scripted fake
+provider; live model integrations are added in Phase 4.
 
 ## Phase 2: durable task store
 
 Phase 2 provides the SQLite task store, versioned migrations, task lifecycle transitions, ordered
 audit events, and local `hydra task` commands. Tasks and their initial state are persisted without
 calling model providers or executing tools.
+
+## Phase 3: sequential agent runtime
+
+`hydra task run TASK_ID` and `hydra task resume TASK_ID` execute or continue Planner → Builder →
+Reviewer turns against committed state versions. Phase 3 uses a clearly labeled scripted fake
+provider; it makes no model/network calls and never executes tool proposals. Each completed turn,
+state version, and audit record is committed transactionally. An uncommitted turn found on resume is
+marked interrupted and requires operator review rather than being replayed.
 
 ### Requirements
 
@@ -43,6 +52,10 @@ uv run hydra config validate
 uv run hydra config show
 ```
 
+Phase 4 adds `hydra provider list` and `hydra provider check PROVIDER`. Ollama uses its local
+OpenAI-compatible endpoint without a key; Groq and OpenAI credentials are read only from Windows
+Credential Manager. Provider checks perform model discovery without sending task content.
+
 HYDRA stores its configuration under `%LOCALAPPDATA%\HYDRA\config.toml` by default. Set
 `HYDRA_CONFIG` to use another config file. Configuration never stores provider secrets.
 
@@ -56,11 +69,14 @@ hydra task list
 hydra task show TASK_ID
 hydra task cancel TASK_ID
 hydra task delete TASK_ID
+hydra task run TASK_ID
+hydra task resume TASK_ID
 ```
 
 Task history deletion is permanent and does not change files in the selected workspace. Use
 `hydra task delete --help` for the explicit `--yes` automation option. Phase 2 persists tasks but
-does not call model providers or execute tools.
+does not call model providers or execute tools. Phase 3 `run` and `resume` use only the local
+scripted fake provider.
 
 ### Store a provider credential
 
@@ -84,11 +100,15 @@ hydra config show
 hydra config validate
 hydra credential set PROVIDER
 hydra credential delete PROVIDER
+hydra provider list
+hydra provider check PROVIDER
 hydra task start --workspace PATH OBJECTIVE
 hydra task list
 hydra task show TASK_ID
 hydra task cancel TASK_ID
 hydra task delete TASK_ID
+hydra task run TASK_ID
+hydra task resume TASK_ID
 ```
 
 Run the offline behavior checks with `python -m pytest` from the activated project environment.

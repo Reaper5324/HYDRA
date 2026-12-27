@@ -36,8 +36,8 @@ neighboring `ARTEX/` project.
 |---|---|---|---|
 | 1. Project foundation | Installable CLI, typed config, secure credential boundary | None | **Implemented** |
 | 2. Durable task store | SQLite schema, migrations, repositories, task lifecycle | Phase 1 | **Implemented** |
-| 3. Sequential agent runtime | Persisted Planner/Builder/Reviewer loop and recovery points | Phase 2 | Planned |
-| 4. Model providers | Ollama, Groq, and OpenAI adapters with per-role routing | Phase 3 | Planned |
+| 3. Sequential agent runtime | Persisted Planner/Builder/Reviewer loop and recovery points | Phase 2 | **Implemented** |
+| 4. Model providers | Ollama, Groq, and OpenAI adapters with per-role routing | Phase 3 | **Implemented** |
 | 5. Workspace tools and approvals | Safe reads, staged edits, durable approval decisions | Phase 4 | Planned |
 | 6. Shell and web tools | Explicitly approved, bounded local commands and HTTP reads | Phase 5 | Planned |
 | 7. MCP integrations | Configured stdio and Streamable HTTP MCP clients behind policy | Phase 5 | Planned |
@@ -123,6 +123,8 @@ Make tasks, state versions, and audit events survive process restarts before con
 
 ## Phase 3 — Sequential Planner/Builder/Reviewer runtime
 
+**Status: Implemented**
+
 ### Goal
 
 Implement the shared synchronous workflow with deterministic state commits and restart-safe turns,
@@ -163,6 +165,19 @@ using a fake provider until Phase 4.
 - A process restart resumes only from the latest committed turn and does not duplicate it.
 - No tools are executed in this phase, regardless of text emitted by a fake model.
 - CLI output shows task/round/role/status and redacts full prompts by default.
+
+### Delivered and completion evidence
+
+- Added immutable agent request/result/turn types, a typed provider protocol, role prompts, and a
+  deterministic scripted fake provider. Phase 3 does not contact a live model or execute tools.
+- Added the `agent_turns` schema migration and repository with unique task/round/role turns,
+  state-version references, result/usage storage, and normalized failure states.
+- Added the sequential runner and `hydra task run|resume`; each completed turn, state version,
+  task version advance, and audit event commit atomically. Interrupted turns are not replayed;
+  explicit resume after review starts a new round when the configured cap allows it.
+- **Checks:** 29 offline tests passed, including accept/revision/cap, cancellation, provider failure,
+  interruption/recovery, atomic rollback, and CLI prompt-redaction checks. Ruff and strict mypy
+  passed; task command help was verified.
 
 ## Phase 4 — Ollama, Groq, and OpenAI model providers
 
@@ -215,6 +230,17 @@ model differences.
 - Local Ollama endpoint checks default to loopback and warn/require explicit configuration for a
   non-loopback endpoint.
 - No test needs a live API key or real provider call.
+
+### Delivered and completion evidence
+
+- Added `httpx` and a synchronous bounded transport with TLS verification, response-size limits,
+  redacted errors, and bounded retry handling for transient responses.
+- Added Ollama, Groq, and OpenAI adapters, normalized chat-completion parsing, usage accounting,
+  strict reviewer markers, explicit unsupported capabilities, and a provider registry.
+- Added `hydra provider list` and `hydra provider check PROVIDER`; checks use model discovery and
+  never submit task content or print credentials.
+- **Checks:** 31 offline tests passed; Ruff and strict mypy passed. Hosted-provider consent and
+  task routing are completed in the Phase 5 approval integration before live task execution.
 
 ## Phase 5 — Workspace tools, tool bus, and approval records
 

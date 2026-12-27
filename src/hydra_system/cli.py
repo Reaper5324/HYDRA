@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from hydra_system import __version__
 from hydra_system.config import (
     ConfigFileExistsError,
+    HydraConfig,
     ProviderName,
     initialize_config,
     load_config,
@@ -24,7 +25,10 @@ from hydra_system.credentials import (
     store_provider_credential,
 )
 from hydra_system.domain.errors import HydraError
+from hydra_system.orchestration.runner import AgentRunner
 from hydra_system.paths import config_path
+from hydra_system.providers.fake import ScriptedFakeProvider
+from hydra_system.providers.registry import provider_for_config
 from hydra_system.services.task_service import TaskService
 
 app = typer.Typer(
@@ -36,14 +40,55 @@ app = typer.Typer(
 config_app = typer.Typer(help="Inspect and validate HYDRA configuration.", no_args_is_help=True)
 credential_app = typer.Typer(help="Manage provider credentials securely.", no_args_is_help=True)
 task_app = typer.Typer(help="Create and manage local HYDRA tasks.", no_args_is_help=True)
+provider_app = typer.Typer(help="Inspect configured model providers.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(credential_app, name="credential")
 app.add_typer(task_app, name="task")
+app.add_typer(provider_app, name="provider")
 
 
 def _fail(message: str) -> None:
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(code=1)
+
+
+@provider_app.command("list")
+def provider_list() -> None:
+    """List configured providers and role model assignments without contacting them."""
+    try:
+        configuration = load_config()
+    except (FileNotFoundError, OSError, tomllib.TOMLDecodeError, ValidationError) as error:
+        _fail(str(error))
+    for role_name in ("planner", "builder", "reviewer"):
+        setting = getattr(configuration.roles, role_name)
+        model = setting.model or "<unset>"
+        typer.echo(f"{role_name}: {setting.provider.value}/{model}")
+
+
+@provider_app.command("check")
+def provider_check(
+    provider: Annotated[ProviderName, typer.Argument(help="Configured provider to check.")],
+) -> None:
+    """Validate one provider's credential and connectivity without sending task content."""
+    try:
+        configuration = load_config()
+        settings = [
+            getattr(configuration.roles, role)
+            for role in ("planner", "builder", "reviewer")
+            if getattr(configuration.roles, role).provider is provider
+        ]
+        if not settings:
+            _fail(f"No role is configured for provider {provider.value}.")
+        model_setting = next((item for item in settings if item.model), settings[0])
+        selected = model_setting.model
+        if not selected:
+            _fail(f"Set a model for a role using provider {provider.value} before checking it.")
+        selected_setting = model_setting.model_copy(update={"provider": provider})
+        instance = provider_for_config(configuration, selected_setting)
+        instance.health_check()
+    except (FileNotFoundError, OSError, tomllib.TOMLDecodeError, ValidationError, ValueError) as error:
+        _fail(str(error))
+    typer.echo(f"{provider.value}: reachable; credential is configured and not displayed.")
 
 
 @app.command()
@@ -219,6 +264,50 @@ def task_cancel(
     except (HydraError, OSError, ValueError, sqlite3.Error) as error:
         _fail(str(error))
     typer.echo(f"Task {task.id} is {task.status.value}.")
+
+
+def _task_execution(task_id: str, *, resume: bool) -> None:
+    try:
+        try:
+            maximum_rounds = load_config().execution.max_review_rounds
+        except FileNotFoundError:
+            maximum_rounds = HydraConfig().execution.max_review_rounds
+        provider = ScriptedFakeProvider()
+        runner = AgentRunner(None, provider)
+        result = (
+            runner.resume(task_id, max_review_rounds=maximum_rounds)
+            if resume
+            else runner.run(task_id, max_review_rounds=maximum_rounds)
+        )
+    except (HydraError, OSError, ValueError, tomllib.TOMLDecodeError, ValidationError, sqlite3.Error) as error:
+        _fail(str(error))
+
+    typer.echo("Phase 3 scripted fake provider; no model is contacted.")
+    for turn in result.turns:
+        typer.echo(
+            f"Round {turn.round} Role {turn.role.value} Status {turn.status.value}"
+        )
+    typer.echo(f"Task {result.task_id} Status {result.status.value}")
+    typer.echo(result.message)
+    if result.error_code is not None:
+        typer.echo(f"Error code: {result.error_code}", err=True)
+        raise typer.Exit(code=1)
+
+
+@task_app.command("run")
+def task_run(
+    task_id: Annotated[str, typer.Argument(help="Created task ID to run.")],
+) -> None:
+    """Run a task through the Phase 3 scripted provider without external calls."""
+    _task_execution(task_id, resume=False)
+
+
+@task_app.command("resume")
+def task_resume(
+    task_id: Annotated[str, typer.Argument(help="Running task ID to resume.")],
+) -> None:
+    """Resume from the latest committed agent turn without replaying completed turns."""
+    _task_execution(task_id, resume=True)
 
 
 @task_app.command("delete")

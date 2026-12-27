@@ -6,7 +6,7 @@ import sqlite3
 
 from hydra_system.domain.errors import DatabaseVersionError
 
-LATEST_SCHEMA_VERSION = 1
+LATEST_SCHEMA_VERSION = 2
 
 _MIGRATION_1 = (
     """
@@ -56,7 +56,44 @@ _MIGRATION_1 = (
     "CREATE INDEX idx_tasks_updated_at ON tasks(updated_at DESC, id)",
 )
 
-_MIGRATIONS: dict[int, tuple[str, ...]] = {1: _MIGRATION_1}
+_MIGRATION_2 = (
+    """
+    CREATE TABLE agent_turns (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        state_version INTEGER NOT NULL CHECK (state_version >= 1),
+        round INTEGER NOT NULL CHECK (round >= 1),
+        role TEXT NOT NULL CHECK (role IN ('planner', 'builder', 'reviewer')),
+        provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
+        model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        status TEXT NOT NULL CHECK (status IN (
+            'running', 'completed', 'failed', 'interrupted', 'cancelled'
+        )),
+        input_ref TEXT NOT NULL,
+        output_ref TEXT,
+        output_state_version INTEGER,
+        output_text TEXT,
+        usage_json TEXT,
+        error_code TEXT,
+        review_decision TEXT CHECK (
+            review_decision IS NULL OR review_decision IN ('accept', 'revise')
+        ),
+        UNIQUE (task_id, round, role),
+        FOREIGN KEY (task_id, state_version)
+            REFERENCES state_versions(task_id, version),
+        FOREIGN KEY (task_id, output_state_version)
+            REFERENCES state_versions(task_id, version)
+    )
+    """,
+    "CREATE INDEX idx_agent_turns_task_order ON agent_turns(task_id, round, role)",
+)
+
+_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: _MIGRATION_1,
+    2: _MIGRATION_2,
+}
 
 
 def migrate(connection: sqlite3.Connection) -> int:

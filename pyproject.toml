@@ -9,6 +9,7 @@ description = "A local, approval-driven multi-agent orchestration runtime."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.27",
     "keyring>=25",
     "pydantic>=2.10",
     "typer>=0.15",
