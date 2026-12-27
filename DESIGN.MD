@@ -303,3 +303,9 @@ CLI output should identify the role, provider/model, task state, pending approva
 - **Tool proposal:** A structured request from an agent for HYDRA to invoke a tool.
 - **Tool bus:** The only route from model proposals to local, network, or MCP capabilities.
 - **MCP:** Model Context Protocol, used to connect configured external tool/data servers.
+
+## 18. Implementation roadmap
+
+Use [`IMPLEMENTATION_PHASES.md`](IMPLEMENTATION_PHASES.md) as the execution guide. It defines the
+ordered phases, module boundaries, contracts, safety requirements, and acceptance criteria for
+coding agents.

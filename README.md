@@ -1,7 +1,8 @@
 # HYDRA
 
 HYDRA is a local Windows CLI for orchestrating Planner, Builder, and Reviewer model roles over
-versioned task state. The system design is in [`DESIGN.MD`](DESIGN.MD).
+versioned task state. Read [`DESIGN.MD`](DESIGN.MD) for architecture and
+[`IMPLEMENTATION_PHASES.md`](IMPLEMENTATION_PHASES.md) for the agent-ready implementation roadmap.
 
 ## Phase 1: project foundation
 
