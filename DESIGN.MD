@@ -8,6 +8,10 @@
 
 HYDRA is a local, single-operator orchestration runtime where three model roles—Planner, Builder, and Reviewer—work through one ordered, versioned task history. A local Windows CLI coordinates them, stores task state in SQLite, and exposes workspace, shell, network, and MCP tools through a policy-enforcing tool bus. Models can run locally through Ollama or remotely through Groq and OpenAI. HYDRA stages consequential actions and requires operator approval before execution.
 
+In Phase 3, `hydra task run` and `hydra task resume` use a clearly labeled scripted fake provider;
+they make no model/network calls and execute no tools. Phase 4 replaces this temporary provider
+with the configured model adapters.
+
 The v1 design favors local operation, recoverable task history, provider choice, and explicit control of tool execution. It does not assume that providers have identical model or tool capabilities.
 
 ## 2. Goals and non-goals

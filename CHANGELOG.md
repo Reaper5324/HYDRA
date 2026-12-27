@@ -2,6 +2,15 @@
 
 ## 2026-12-27
 
+- **Phase 3 - Sequential agent runtime.** Added persisted Planner/Builder/Reviewer turns, immutable
+  request snapshots, role prompts, per-turn state/audit commits, interruption recovery, explicit
+  retry in a new round, and `hydra task run|resume` using a local scripted fake provider.
+- **Checks:** 29 offline tests passed; Ruff and strict mypy passed; task CLI help verified.
+- **Next:** Begin Phase 4 with the shared HTTP transport and provider-specific Ollama, Groq, and
+  OpenAI adapters.
+
+## 2026-12-27
+
 - **Phase 2 - Durable task store.** Implemented SQLite WAL connections, bounded transactions,
   versioned migrations, normalized task/state/audit repositories, task lifecycle transitions,
   duplicate-event protection, and `hydra task` create/list/show/cancel/delete commands. Review

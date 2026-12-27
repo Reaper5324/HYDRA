@@ -11,6 +11,10 @@ class TaskNotFoundError(HydraError):
     """Raised when a requested task does not exist."""
 
 
+class TaskExecutionStateError(HydraError):
+    """Raised when a task cannot enter or resume workflow execution."""
+
+
 class InvalidTaskTransitionError(HydraError):
     """Raised when a task cannot move from its current status to a requested status."""
 

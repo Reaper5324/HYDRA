@@ -74,6 +74,30 @@ class TaskRepository:
         )
         return cursor.rowcount == 1
 
+    def advance_version(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        task_id: str,
+        expected_version: int,
+        new_version: int,
+        updated_at: datetime,
+    ) -> bool:
+        cursor = connection.execute(
+            """
+            UPDATE tasks SET current_version = ?, updated_at = ?
+            WHERE id = ? AND status = ? AND current_version = ?
+            """,
+            (
+                new_version,
+                format_timestamp(updated_at),
+                task_id,
+                TaskStatus.RUNNING.value,
+                expected_version,
+            ),
+        )
+        return cursor.rowcount == 1
+
     def delete(self, connection: sqlite3.Connection, task_id: str) -> bool:
         cursor = connection.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cursor.rowcount == 1
