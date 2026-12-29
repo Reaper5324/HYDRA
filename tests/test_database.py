@@ -28,7 +28,7 @@ def test_fresh_database_migrates_and_enforces_foreign_keys(database: Database) -
     assert version == LATEST_SCHEMA_VERSION
     assert foreign_keys == 1
     assert journal_mode.lower() == "wal"
-    assert {"tasks", "state_versions", "audit_events"} <= table_names
+    assert {"tasks", "state_versions", "audit_events", "tool_requests", "approvals"} <= table_names
 
 
 def test_newer_schema_is_rejected_without_changing_database(tmp_path: Path) -> None:

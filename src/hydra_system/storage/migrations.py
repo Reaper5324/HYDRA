@@ -6,7 +6,7 @@ import sqlite3
 
 from hydra_system.domain.errors import DatabaseVersionError
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 4
 
 _MIGRATION_1 = (
     """
@@ -90,9 +90,44 @@ _MIGRATION_2 = (
     "CREATE INDEX idx_agent_turns_task_order ON agent_turns(task_id, round, role)",
 )
 
+_MIGRATION_3 = (
+    """
+    CREATE TABLE tool_requests (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        turn_id TEXT REFERENCES agent_turns(id) ON DELETE SET NULL,
+        tool_name TEXT NOT NULL,
+        arguments_json TEXT NOT NULL,
+        argument_hash TEXT NOT NULL,
+        risk TEXT NOT NULL CHECK (risk IN ('read', 'write', 'network', 'destructive')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'completed', 'failed')),
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        result_json TEXT
+    )
+    """,
+    """
+    CREATE TABLE approvals (
+        id TEXT PRIMARY KEY,
+        tool_request_id TEXT NOT NULL REFERENCES tool_requests(id) ON DELETE CASCADE,
+        decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+        decided_at TEXT NOT NULL,
+        operator_note TEXT,
+        UNIQUE (tool_request_id)
+    )
+    """,
+    "CREATE INDEX idx_tool_requests_task_status ON tool_requests(task_id, status, created_at)",
+)
+
+_MIGRATION_4 = (
+    "ALTER TABLE approvals ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: _MIGRATION_1,
     2: _MIGRATION_2,
+    3: _MIGRATION_3,
+    4: _MIGRATION_4,
 }
 
 

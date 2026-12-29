@@ -24,6 +24,12 @@ provider; it makes no model/network calls and never executes tool proposals. Eac
 state version, and audit record is committed transactionally. An uncommitted turn found on resume is
 marked interrupted and requires operator review rather than being replayed.
 
+## Phase 5: workspace tools and approvals
+
+Workspace reads are bounded to the selected workspace and credential-like files are denied unless
+one-use operator approval explicitly includes them. File writes use staged UTF-8 patches, a unified
+diff, exact request-hash approval, current-file hash revalidation, and atomic sibling-file replace.
+
 ### Requirements
 
 - Windows
@@ -71,6 +77,9 @@ hydra task cancel TASK_ID
 hydra task delete TASK_ID
 hydra task run TASK_ID
 hydra task resume TASK_ID
+hydra approvals list
+hydra approvals approve TOOL_REQUEST_ID
+hydra approvals reject TOOL_REQUEST_ID
 ```
 
 Task history deletion is permanent and does not change files in the selected workspace. Use

@@ -38,7 +38,7 @@ neighboring `ARTEX/` project.
 | 2. Durable task store | SQLite schema, migrations, repositories, task lifecycle | Phase 1 | **Implemented** |
 | 3. Sequential agent runtime | Persisted Planner/Builder/Reviewer loop and recovery points | Phase 2 | **Implemented** |
 | 4. Model providers | Ollama, Groq, and OpenAI adapters with per-role routing | Phase 3 | **Implemented** |
-| 5. Workspace tools and approvals | Safe reads, staged edits, durable approval decisions | Phase 4 | Planned |
+| 5. Workspace tools and approvals | Safe reads, staged edits, durable approval decisions | Phase 4 | **Implemented** |
 | 6. Shell and web tools | Explicitly approved, bounded local commands and HTTP reads | Phase 5 | Planned |
 | 7. MCP integrations | Configured stdio and Streamable HTTP MCP clients behind policy | Phase 5 | Planned |
 | 8. Recovery and release hardening | Backups, diagnostics, packaging, integrated acceptance | Phases 2–7 | Planned |
@@ -244,6 +244,8 @@ model differences.
 
 ## Phase 5 — Workspace tools, tool bus, and approval records
 
+**Status: Implemented**
+
 ### Goal
 
 Allow bounded workspace inspection and reviewed file edits without giving models direct filesystem
@@ -284,6 +286,19 @@ write access.
 - A crash before apply leaves the original file intact; a crash after atomic replace is reconciled
   from recorded hashes without blindly reapplying.
 - Model-produced file content is treated as data and cannot invoke shell, network, or MCP operations.
+
+### Delivered and completion evidence
+
+- Added typed workspace tool and approval contracts, plus a single tool bus that canonicalizes
+  arguments, binds approvals to request hashes, persists outcomes, and consumes approvals once.
+- Added workspace list/stat/read, traversal and secret protections, unified staged diffs, and
+  atomic UTF-8 file replacement with current-file hash revalidation and crash reconciliation.
+- Added `tool_requests` and `approvals` persistence with expiry and result/outcome records, plus
+  `hydra approvals list|approve|reject` and workspace validation for
+  `hydra task run|resume --workspace PATH`.
+- **Checks:** 36 offline tests passed and 1 platform-specific symlink test skipped; Ruff and strict
+  mypy passed. Tests cover traversal, secret reads, rejection, changed-file invalidation,
+  one-use approvals, atomic staged writes, and rollback outcomes.
 
 ## Phase 6 — Controlled shell and web/network tools
 

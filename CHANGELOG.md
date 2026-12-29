@@ -2,6 +2,16 @@
 
 ## 2026-12-29
 
+- **Phase 5 - Workspace tools and approvals.** Added bounded workspace read tools, secret-pattern
+  exclusions, hash-bound approval records, staged unified diffs, atomic UTF-8 writes, and
+  `hydra approvals list|approve|reject`. Added workspace validation for task run/resume.
+- **Checks:** 36 tests passed; 1 symlink test skipped because symlinks are unavailable in that
+  platform case; Ruff passed; strict mypy passed across 45 source files.
+- **Next:** Phase 6 will add controlled shell and approved HTTP/web tools behind the existing
+  approval and tool-bus boundaries.
+
+## 2026-12-29
+
 - **Phase 4 - Provider adapters.** Added the bounded synchronous HTTP transport, Ollama/Groq/OpenAI
   adapters, explicit capability metadata, provider registry, secure credential lookup, and
   `hydra provider list|check`.

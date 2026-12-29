@@ -30,6 +30,8 @@ from hydra_system.paths import config_path
 from hydra_system.providers.fake import ScriptedFakeProvider
 from hydra_system.providers.registry import provider_for_config
 from hydra_system.services.task_service import TaskService
+from hydra_system.tools.bus import ToolBus
+from hydra_system.tools.protocol import ToolError
 
 app = typer.Typer(
     name="hydra",
@@ -41,15 +43,55 @@ config_app = typer.Typer(help="Inspect and validate HYDRA configuration.", no_ar
 credential_app = typer.Typer(help="Manage provider credentials securely.", no_args_is_help=True)
 task_app = typer.Typer(help="Create and manage local HYDRA tasks.", no_args_is_help=True)
 provider_app = typer.Typer(help="Inspect configured model providers.", no_args_is_help=True)
+approval_app = typer.Typer(help="Review pending tool requests.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(credential_app, name="credential")
 app.add_typer(task_app, name="task")
 app.add_typer(provider_app, name="provider")
+app.add_typer(approval_app, name="approvals")
 
 
 def _fail(message: str) -> None:
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(code=1)
+
+
+@approval_app.command("list")
+def approval_list() -> None:
+    """List pending tool requests without executing them."""
+    try:
+        requests = ToolBus().pending()
+    except (ToolError, OSError, sqlite3.Error) as error:
+        _fail(str(error))
+    if not requests:
+        typer.echo("No pending approvals.")
+        return
+    for request in requests:
+        typer.echo(
+            f"{request.id} task={request.task_id} tool={request.tool_name} "
+            f"risk={request.risk.value} hash={request.argument_hash}"
+        )
+        typer.echo(json.dumps(request.arguments, sort_keys=True, ensure_ascii=False))
+
+
+@approval_app.command("approve")
+def approval_approve(request_id: Annotated[str, typer.Argument(help="Tool request ID.")]) -> None:
+    """Approve one exact pending tool request."""
+    try:
+        ToolBus().approve(request_id)
+    except (ToolError, OSError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Approved tool request {request_id}.")
+
+
+@approval_app.command("reject")
+def approval_reject(request_id: Annotated[str, typer.Argument(help="Tool request ID.")]) -> None:
+    """Reject one exact pending tool request."""
+    try:
+        ToolBus().reject(request_id)
+    except (ToolError, OSError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Rejected tool request {request_id}.")
 
 
 @provider_app.command("list")
@@ -266,8 +308,20 @@ def task_cancel(
     typer.echo(f"Task {task.id} is {task.status.value}.")
 
 
-def _task_execution(task_id: str, *, resume: bool) -> None:
+def _task_execution(task_id: str, *, resume: bool, workspace: Path | None = None) -> None:
     try:
+        task = TaskService().get_task(task_id)
+        selected_workspace = task.workspace_root
+        if workspace is not None:
+            canonical = workspace.expanduser().resolve(strict=True)
+            if not canonical.is_dir():
+                _fail(f"Workspace is not a directory: {canonical}")
+            if canonical != Path(task.workspace_root).resolve(strict=True):
+                _fail(
+                    f"Workspace {canonical} does not match the task workspace "
+                    f"{task.workspace_root}"
+                )
+            selected_workspace = str(canonical)
         try:
             maximum_rounds = load_config().execution.max_review_rounds
         except FileNotFoundError:
@@ -283,6 +337,8 @@ def _task_execution(task_id: str, *, resume: bool) -> None:
         _fail(str(error))
 
     typer.echo("Phase 3 scripted fake provider; no model is contacted.")
+    if workspace is not None:
+        typer.echo(f"Workspace: {selected_workspace}")
     for turn in result.turns:
         typer.echo(
             f"Round {turn.round} Role {turn.role.value} Status {turn.status.value}"
@@ -297,17 +353,25 @@ def _task_execution(task_id: str, *, resume: bool) -> None:
 @task_app.command("run")
 def task_run(
     task_id: Annotated[str, typer.Argument(help="Created task ID to run.")],
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Task workspace; it must match the stored workspace."),
+    ] = None,
 ) -> None:
     """Run a task through the Phase 3 scripted provider without external calls."""
-    _task_execution(task_id, resume=False)
+    _task_execution(task_id, resume=False, workspace=workspace)
 
 
 @task_app.command("resume")
 def task_resume(
     task_id: Annotated[str, typer.Argument(help="Running task ID to resume.")],
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Task workspace; it must match the stored workspace."),
+    ] = None,
 ) -> None:
     """Resume from the latest committed agent turn without replaying completed turns."""
-    _task_execution(task_id, resume=True)
+    _task_execution(task_id, resume=True, workspace=workspace)
 
 
 @task_app.command("delete")
