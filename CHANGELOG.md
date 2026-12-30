@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-30
+
+- **Phase 5 validated.** Offline workspace/approval checks pass, including traversal and secret
+  protections, hash-bound staged writes, one-use approvals, and durable tool outcomes.
+- **Phase 6 started.** Added bounded non-shell subprocess execution and restricted HTTP GET/HEAD
+  tools behind the existing approval-gated tool bus. Shell and web actions remain denied until an
+  operator approves their exact request.
+- **Checks:** 36 tests passed, 1 platform-specific test skipped; Ruff and strict mypy passed.
+
 ## 2026-12-29
 
 - **Phase 5 - Workspace tools and approvals.** Added bounded workspace read tools, secret-pattern

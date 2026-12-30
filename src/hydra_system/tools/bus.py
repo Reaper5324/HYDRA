@@ -19,6 +19,8 @@ from hydra_system.tools.protocol import (
     ToolRequestStatus,
     ToolResult,
 )
+from hydra_system.tools.shell import ShellTool
+from hydra_system.tools.web import WebTool
 from hydra_system.tools.workspace import WorkspaceTools, _sha256
 
 
@@ -55,6 +57,8 @@ class ToolBus:
             "workspace.stat",
             "workspace.read",
             "workspace.stage_write",
+            "shell.run",
+            "web.fetch",
         }:
             raise ToolError(f"Unsupported tool: {tool_name}")
         canonical = encode_json(arguments)
@@ -104,8 +108,9 @@ class ToolBus:
 
         secret_inclusion = request.arguments.get("_include_secret") is True
         write_request = request.tool_name in {"workspace.stage_write", "workspace.apply_write"}
+        approval_required = write_request or secret_inclusion or request.tool_name in {"shell.run", "web.fetch"}
         approved_hash: str | None = None
-        if secret_inclusion or write_request:
+        if approval_required:
             if request.status is not ToolRequestStatus.APPROVED:
                 if request.tool_name == "workspace.stage_write":
                     pass
@@ -142,6 +147,23 @@ class ToolBus:
                     data = tools.stage_write(path, replacement, expected)
                 else:
                     data = self._apply_with_reconciliation(tools, path, replacement, expected)
+            elif request.tool_name == "shell.run":
+                executable = _required(request.arguments, "executable")
+                raw_args = request.arguments.get("arguments", [])
+                if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
+                    raise ToolError("shell.run arguments must be a string array")
+                result = ShellTool(Path(workspace_root)).run(
+                    executable, raw_args, cwd=str(request.arguments.get("cwd", ".")),
+                    timeout_seconds=_number(request.arguments.get("timeout_seconds", 30), float),
+                    output_limit=int(_number(request.arguments.get("output_limit", 100_000), float)),
+                )
+                data = result.__dict__ if hasattr(result, "__dict__") else {
+                    "executable": result.executable, "arguments": result.arguments,
+                    "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
+                    "timed_out": result.timed_out, "truncated": result.truncated,
+                }
+            elif request.tool_name == "web.fetch":
+                data = WebTool().fetch(_required(request.arguments, "url"), method=str(request.arguments.get("method", "GET")))
             else:
                 raise ToolError(f"Unsupported tool: {request.tool_name}")
         except ToolError as error:
@@ -298,3 +320,9 @@ def _required(arguments: dict[str, object], key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ToolError(f"Missing string argument: {key}")
     return value
+
+
+def _number(value: object, converter: type[float]) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ToolError("Numeric tool argument is invalid")
+    return converter(value)
