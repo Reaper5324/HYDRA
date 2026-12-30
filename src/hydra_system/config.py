@@ -73,6 +73,48 @@ class RolesConfig(StrictConfigModel):
     reviewer: RoleModelConfig = Field(default_factory=RoleModelConfig)
 
 
+class McpServerConfig(StrictConfigModel):
+    """Operator-owned MCP server descriptor; models cannot create or alter these."""
+
+    transport: Literal["stdio", "streamable_http"]
+    endpoint: str | None = None
+    executable: str | None = None
+    arguments: list[str] = Field(default_factory=list)
+    environment_allowlist: list[str] = Field(default_factory=list)
+    credential_reference: str | None = None
+    tool_allowlist: list[NonEmptyString] = Field(default_factory=list)
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("MCP endpoint must be an absolute HTTP or HTTPS URL")
+        if parsed.username or parsed.password:
+            raise ValueError("MCP endpoint must not contain credentials")
+        if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Streamable HTTP MCP endpoints require HTTPS outside loopback")
+        return value.rstrip("/")
+
+    @field_validator("tool_allowlist")
+    @classmethod
+    def validate_tool_allowlist(cls, value: list[str]) -> list[str]:
+        if not value:
+            raise ValueError("MCP servers require an explicit non-empty tool allowlist")
+        return value
+
+    @field_validator("executable")
+    @classmethod
+    def validate_stdio_executable(cls, value: str | None, info: object) -> str | None:
+        return value.strip() if value else value
+
+
+class McpConfig(StrictConfigModel):
+    servers: dict[NonEmptyString, McpServerConfig] = Field(default_factory=dict)
+
+
 class ExecutionConfig(StrictConfigModel):
     max_review_rounds: int = Field(default=3, ge=1, le=10)
     require_hosted_provider_consent_per_task: bool = True
@@ -84,6 +126,7 @@ class HydraConfig(StrictConfigModel):
     schema_version: Literal[1] = 1
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     roles: RolesConfig = Field(default_factory=RolesConfig)
+    mcp: McpConfig = Field(default_factory=McpConfig)
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
 
 

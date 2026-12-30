@@ -8,6 +8,9 @@
   tools behind the existing approval-gated tool bus. Shell and web actions remain denied until an
   operator approves their exact request.
 - **Checks:** 36 tests passed, 1 platform-specific test skipped; Ruff and strict mypy passed.
+- **Phase 7 started.** Added strict operator-owned MCP server configuration, transport-neutral
+  discovery/call contracts, allowlist enforcement, deterministic session shutdown, and an offline
+  fake MCP session. The official SDK transport wiring remains isolated for the next increment.
 
 ## 2026-12-29
 
