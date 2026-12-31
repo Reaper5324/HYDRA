@@ -67,3 +67,12 @@ def get_provider_credential(provider: ProviderName) -> str | None:
     """Read a provider secret for internal provider use; never display it in the CLI."""
     backend = _windows_keyring_backend()
     return backend.get_password(f"{SERVICE_NAME}/{provider.value}", ACCOUNT_NAME)
+
+
+def get_mcp_credential(reference: str) -> str | None:
+    """Read a credential scoped strictly to one operator-configured MCP server."""
+    cleaned = reference.strip()
+    if not cleaned:
+        raise ValueError("MCP credential reference cannot be empty")
+    backend = _windows_keyring_backend()
+    return backend.get_password(f"HYDRA/mcp/{cleaned}", ACCOUNT_NAME)

@@ -10,6 +10,10 @@ from hydra_system.domain.agents import GenerationRequest, GenerationResult
 class ProviderGenerationError(Exception):
     """A provider-side generation failure with no provider-sensitive detail."""
 
+    def __init__(self, message: str, *, code: str = "provider_error") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class ModelProvider(Protocol):
     """Provider boundary; implementations cannot access the task database."""

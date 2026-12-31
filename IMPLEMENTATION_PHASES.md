@@ -39,9 +39,9 @@ neighboring `ARTEX/` project.
 | 3. Sequential agent runtime | Persisted Planner/Builder/Reviewer loop and recovery points | Phase 2 | **Implemented** |
 | 4. Model providers | Ollama, Groq, and OpenAI adapters with per-role routing | Phase 3 | **Implemented** |
 | 5. Workspace tools and approvals | Safe reads, staged edits, durable approval decisions | Phase 4 | **Implemented** |
-| 6. Shell and web tools | Explicitly approved, bounded local commands and HTTP reads | Phase 5 | Planned |
-| 7. MCP integrations | Configured stdio and Streamable HTTP MCP clients behind policy | Phase 5 | **In progress** |
-| 8. Recovery and release hardening | Backups, diagnostics, packaging, integrated acceptance | Phases 2–7 | Planned |
+| 6. Shell and web tools | Explicitly approved, bounded local commands and HTTP reads | Phase 5 | **Implemented** |
+| 7. MCP integrations | Configured stdio and Streamable HTTP MCP clients behind policy | Phase 5 | **Implemented** |
+| 8. Recovery and release hardening | Backups, diagnostics, packaging, integrated acceptance | Phases 2–7 | **Implemented** |
 
 Phases 6 and 7 may be developed independently after Phase 5, but both must pass before Phase 8.
 

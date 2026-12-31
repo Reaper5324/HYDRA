@@ -24,14 +24,19 @@ from hydra_system.credentials import (
     delete_provider_credential,
     store_provider_credential,
 )
+from hydra_system.diagnostics import collect_diagnostics
 from hydra_system.domain.errors import HydraError
+from hydra_system.logging_setup import configure_logging
 from hydra_system.orchestration.runner import AgentRunner
 from hydra_system.paths import config_path
 from hydra_system.providers.fake import ScriptedFakeProvider
-from hydra_system.providers.registry import provider_for_config
+from hydra_system.providers.registry import provider_for_config, provider_for_role
+from hydra_system.recovery import recover_tasks
 from hydra_system.services.task_service import TaskService
+from hydra_system.storage.backup import create_backup, list_backups, restore_backup
 from hydra_system.tools.bus import ToolBus
 from hydra_system.tools.protocol import ToolError
+from hydra_system.tools.workspace import WorkspaceTools
 
 app = typer.Typer(
     name="hydra",
@@ -44,16 +49,95 @@ credential_app = typer.Typer(help="Manage provider credentials securely.", no_ar
 task_app = typer.Typer(help="Create and manage local HYDRA tasks.", no_args_is_help=True)
 provider_app = typer.Typer(help="Inspect configured model providers.", no_args_is_help=True)
 approval_app = typer.Typer(help="Review pending tool requests.", no_args_is_help=True)
+backup_app = typer.Typer(help="Create and restore local HYDRA backups.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(credential_app, name="credential")
 app.add_typer(task_app, name="task")
 app.add_typer(provider_app, name="provider")
 app.add_typer(approval_app, name="approvals")
+app.add_typer(backup_app, name="backup")
 
 
 def _fail(message: str) -> None:
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(code=1)
+
+
+@backup_app.command("create")
+def backup_create() -> None:
+    """Create a timestamped SQLite backup outside the live database path."""
+    try:
+        destination = create_backup()
+    except (OSError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Created backup: {destination}")
+
+
+@backup_app.command("list")
+def backup_list() -> None:
+    """List available local HYDRA backups."""
+    backups = list_backups()
+    if not backups:
+        typer.echo("No backups found.")
+        return
+    for backup in backups:
+        typer.echo(str(backup))
+
+
+@backup_app.command("restore")
+def backup_restore(backup: Annotated[Path, typer.Argument(help="Backup SQLite file to restore.")]) -> None:
+    """Restore a validated backup and retain a pre-restore copy of the live database."""
+    try:
+        destination, count = restore_backup(backup)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Restored {destination}; tasks: {count}")
+
+
+@app.callback()
+def _main_callback() -> None:
+    """Initialize redacted local logging for HYDRA CLI invocations."""
+    configure_logging()
+
+
+@app.command("doctor")
+def doctor(
+    check_providers: Annotated[
+        bool,
+        typer.Option("--check-providers", help="Probe configured provider health without task content."),
+    ] = False,
+) -> None:
+    """Show secret-free local database, config, backup, credential, and approval diagnostics."""
+    typer.echo(json.dumps(collect_diagnostics(check_providers=check_providers), indent=2))
+
+
+@app.command("recover")
+def recover() -> None:
+    """Mark active tasks/turns/unknown tool requests for operator review without replaying."""
+    try:
+        report = recover_tasks()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        _fail(str(error))
+    typer.echo(
+        f"Marked {len(report.tasks_flagged)} task(s), "
+        f"{len(report.turns_interrupted)} turn(s), and "
+        f"{len(report.tool_requests_flagged)} tool request(s) for operator review."
+    )
+
+
+@task_app.command("export")
+def task_export(
+    task_id: Annotated[str, typer.Argument(help="Task ID to export.")],
+    output: Annotated[Path, typer.Option("--output", "-o", help="Destination JSON file.")],
+) -> None:
+    """Export task history; output may contain prompts and tool results but never credentials."""
+    try:
+        payload = TaskService().export_task(task_id)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Exported task {task_id} to {output}")
 
 
 @approval_app.command("list")
@@ -71,7 +155,37 @@ def approval_list() -> None:
             f"{request.id} task={request.task_id} tool={request.tool_name} "
             f"risk={request.risk.value} hash={request.argument_hash}"
         )
-        typer.echo(json.dumps(request.arguments, sort_keys=True, ensure_ascii=False))
+        if request.tool_name == "shell.run":
+            typer.echo(
+                f"  executable={request.arguments.get('executable')} "
+                f"args={request.arguments.get('arguments', [])} "
+                f"cwd={request.arguments.get('cwd', '.')} "
+                f"timeout={request.arguments.get('timeout_seconds', 30.0)}s "
+                f"output_limit={request.arguments.get('output_limit', 100_000)}"
+            )
+            typer.echo("  env=minimal (PATH, SystemRoot, WINDIR, PATHEXT, TEMP, TMP only)")
+        elif request.tool_name == "web.fetch":
+            typer.echo(
+                f"  method={str(request.arguments.get('method', 'GET')).upper()} "
+                f"url={request.arguments.get('url')}"
+            )
+        elif request.tool_name == "workspace.stage_write":
+            try:
+                task = TaskService().get_task(request.task_id)
+                staged = WorkspaceTools(Path(task.workspace_root)).stage_write(
+                    str(request.arguments.get("path", "")),
+                    str(request.arguments.get("replacement", "")),
+                    (
+                        str(request.arguments["expected_sha256"])
+                        if isinstance(request.arguments.get("expected_sha256"), str)
+                        else None
+                    ),
+                )
+                typer.echo(str(staged["diff"] or "(no textual diff)"))
+            except (HydraError, OSError, ToolError):
+                typer.echo(json.dumps(request.arguments, sort_keys=True, ensure_ascii=False))
+        else:
+            typer.echo(json.dumps(request.arguments, sort_keys=True, ensure_ascii=False))
 
 
 @approval_app.command("approve")
@@ -130,7 +244,10 @@ def provider_check(
         instance.health_check()
     except (FileNotFoundError, OSError, tomllib.TOMLDecodeError, ValidationError, ValueError) as error:
         _fail(str(error))
-    typer.echo(f"{provider.value}: reachable; credential is configured and not displayed.")
+    typer.echo(
+        f"{provider.value}: reachable"
+        + ("." if provider is ProviderName.OLLAMA else "; credential is configured and not displayed.")
+    )
 
 
 @app.command()
@@ -222,15 +339,79 @@ def task_start(
         Path,
         typer.Option("--workspace", "-w", help="Existing directory agents may work in later phases."),
     ],
+    allow_shell: Annotated[
+        bool,
+        typer.Option("--allow-shell", help="Allow approval-gated shell tool requests for this task."),
+    ] = False,
+    allow_network: Annotated[
+        bool,
+        typer.Option("--allow-network", help="Allow approval-gated web/network requests for this task."),
+    ] = False,
+    allow_hosted_providers: Annotated[
+        bool,
+        typer.Option(
+            "--allow-hosted-providers",
+            help="Grant task-level consent to send task data to configured hosted providers (Groq/OpenAI).",
+        ),
+    ] = False,
 ) -> None:
     """Create a durable task without contacting a model provider."""
     try:
-        task = TaskService().create_task(objective, workspace)
+        task = TaskService().create_task(
+            objective,
+            workspace,
+            allow_shell=allow_shell,
+            allow_network=allow_network,
+            hosted_provider_consent=allow_hosted_providers,
+        )
     except (HydraError, OSError, ValueError, sqlite3.Error) as error:
         _fail(str(error))
     typer.echo(f"Created task {task.id}")
     typer.echo(f"Status: {task.status.value}")
     typer.echo(f"Workspace: {task.workspace_root}")
+    typer.echo(f"Shell enabled: {task.allow_shell} (per-action approval still required)")
+    typer.echo(f"Network enabled: {task.allow_network} (per-action approval still required)")
+    typer.echo(f"Hosted provider consent: {task.hosted_provider_consent}")
+
+
+@task_app.command("consent")
+def task_consent(
+    task_id: Annotated[str, typer.Argument(help="Task ID to update.")],
+    grant: Annotated[
+        bool,
+        typer.Option("--grant/--revoke", help="Grant or revoke hosted-provider data-sharing consent."),
+    ] = True,
+) -> None:
+    """Grant or revoke task-level consent for hosted model providers (Groq/OpenAI)."""
+    try:
+        task = TaskService().set_hosted_consent(task_id, granted=grant)
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(f"Task {task.id}: hosted_provider_consent={task.hosted_provider_consent}")
+
+
+@task_app.command("tools")
+def task_tools(
+    task_id: Annotated[str, typer.Argument(help="Task ID to update.")],
+    allow_shell: Annotated[
+        bool | None,
+        typer.Option("--allow-shell/--disable-shell", help="Enable or disable shell requests."),
+    ] = None,
+    allow_network: Annotated[
+        bool | None,
+        typer.Option("--allow-network/--disable-network", help="Enable or disable web/network requests."),
+    ] = None,
+) -> None:
+    """Update per-task opt-in flags for shell and network tools."""
+    try:
+        task = TaskService().set_tool_permissions(
+            task_id, allow_shell=allow_shell, allow_network=allow_network
+        )
+    except (HydraError, OSError, ValueError, sqlite3.Error) as error:
+        _fail(str(error))
+    typer.echo(
+        f"Task {task.id}: allow_shell={task.allow_shell}, allow_network={task.allow_network}"
+    )
 
 
 @task_app.command("list")
@@ -273,6 +454,9 @@ def task_show(
         "objective": task.objective,
         "workspace_root": task.workspace_root,
         "status": task.status.value,
+        "allow_shell": task.allow_shell,
+        "allow_network": task.allow_network,
+        "hosted_provider_consent": task.hosted_provider_consent,
         "current_version": task.current_version,
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
@@ -308,7 +492,9 @@ def task_cancel(
     typer.echo(f"Task {task.id} is {task.status.value}.")
 
 
-def _task_execution(task_id: str, *, resume: bool, workspace: Path | None = None) -> None:
+def _task_execution(
+    task_id: str, *, resume: bool, workspace: Path | None = None, live: bool = False
+) -> None:
     try:
         task = TaskService().get_task(task_id)
         selected_workspace = task.workspace_root
@@ -322,12 +508,22 @@ def _task_execution(task_id: str, *, resume: bool, workspace: Path | None = None
                     f"{task.workspace_root}"
                 )
             selected_workspace = str(canonical)
-        try:
-            maximum_rounds = load_config().execution.max_review_rounds
-        except FileNotFoundError:
-            maximum_rounds = HydraConfig().execution.max_review_rounds
-        provider = ScriptedFakeProvider()
-        runner = AgentRunner(None, provider)
+        if live:
+            configuration = load_config()
+            maximum_rounds = configuration.execution.max_review_rounds
+            runner = AgentRunner(
+                None,
+                provider_resolver=lambda role: provider_for_role(configuration, role.value),
+                tool_bus=ToolBus(),
+                require_hosted_consent=configuration.execution.require_hosted_provider_consent_per_task,
+            )
+        else:
+            try:
+                maximum_rounds = load_config().execution.max_review_rounds
+            except FileNotFoundError:
+                maximum_rounds = HydraConfig().execution.max_review_rounds
+            provider = ScriptedFakeProvider()
+            runner = AgentRunner(None, provider)
         result = (
             runner.resume(task_id, max_review_rounds=maximum_rounds)
             if resume
@@ -336,7 +532,10 @@ def _task_execution(task_id: str, *, resume: bool, workspace: Path | None = None
     except (HydraError, OSError, ValueError, tomllib.TOMLDecodeError, ValidationError, sqlite3.Error) as error:
         _fail(str(error))
 
-    typer.echo("Phase 3 scripted fake provider; no model is contacted.")
+    if not live:
+        typer.echo("Phase 3 scripted fake provider; no model is contacted.")
+    else:
+        typer.echo("Using configured per-role model providers.")
     if workspace is not None:
         typer.echo(f"Workspace: {selected_workspace}")
     for turn in result.turns:
@@ -357,9 +556,16 @@ def task_run(
         Path | None,
         typer.Option("--workspace", "-w", help="Task workspace; it must match the stored workspace."),
     ] = None,
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Use configured per-role providers (Ollama/Groq/OpenAI) instead of the scripted fake provider.",
+        ),
+    ] = False,
 ) -> None:
-    """Run a task through the Phase 3 scripted provider without external calls."""
-    _task_execution(task_id, resume=False, workspace=workspace)
+    """Run a task using the scripted fake provider by default, or configured providers with --live."""
+    _task_execution(task_id, resume=False, workspace=workspace, live=live)
 
 
 @task_app.command("resume")
@@ -369,9 +575,16 @@ def task_resume(
         Path | None,
         typer.Option("--workspace", "-w", help="Task workspace; it must match the stored workspace."),
     ] = None,
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Use configured per-role providers (Ollama/Groq/OpenAI) instead of the scripted fake provider.",
+        ),
+    ] = False,
 ) -> None:
     """Resume from the latest committed agent turn without replaying completed turns."""
-    _task_execution(task_id, resume=True, workspace=workspace)
+    _task_execution(task_id, resume=True, workspace=workspace, live=live)
 
 
 @task_app.command("delete")

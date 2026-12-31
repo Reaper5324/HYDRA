@@ -33,7 +33,12 @@ ALLOWED_TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
         }
     ),
     TaskStatus.AWAITING_APPROVAL: frozenset(
-        {TaskStatus.RUNNING, TaskStatus.FAILED, TaskStatus.CANCELLED}
+        {
+            TaskStatus.RUNNING,
+            TaskStatus.NEEDS_OPERATOR_REVIEW,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }
     ),
     TaskStatus.NEEDS_OPERATOR_REVIEW: frozenset(
         {TaskStatus.RUNNING, TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
@@ -53,6 +58,9 @@ class Task:
     current_version: int
     created_at: datetime
     updated_at: datetime
+    allow_shell: bool = False
+    allow_network: bool = False
+    hosted_provider_consent: bool = False
 
 
 @dataclass(frozen=True, slots=True)

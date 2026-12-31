@@ -6,7 +6,7 @@ import sqlite3
 
 from hydra_system.domain.errors import DatabaseVersionError
 
-LATEST_SCHEMA_VERSION = 4
+LATEST_SCHEMA_VERSION = 6
 
 _MIGRATION_1 = (
     """
@@ -123,11 +123,22 @@ _MIGRATION_4 = (
     "ALTER TABLE approvals ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''",
 )
 
+_MIGRATION_5 = (
+    "ALTER TABLE tasks ADD COLUMN allow_shell INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN allow_network INTEGER NOT NULL DEFAULT 0",
+)
+
+_MIGRATION_6 = (
+    "ALTER TABLE tasks ADD COLUMN hosted_provider_consent INTEGER NOT NULL DEFAULT 0",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: _MIGRATION_1,
     2: _MIGRATION_2,
     3: _MIGRATION_3,
     4: _MIGRATION_4,
+    5: _MIGRATION_5,
+    6: _MIGRATION_6,
 }
 
 

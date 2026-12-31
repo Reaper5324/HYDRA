@@ -1,4 +1,4 @@
-"""The sole invocation point for workspace tools and approvals."""
+"""The sole invocation point for workspace, shell, web, and MCP tools."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from uuid import uuid4
 from hydra_system.storage.database import Database
 from hydra_system.storage.encoding import encode_json
 from hydra_system.storage.event_repository import EventRepository
+from hydra_system.storage.task_repository import TaskRepository
 from hydra_system.storage.tool_repository import ApprovalRepository, ToolRequestRepository
+from hydra_system.tools.mcp.gateway import McpGateway
 from hydra_system.tools.protocol import (
     RiskClass,
     ToolError,
@@ -23,6 +25,19 @@ from hydra_system.tools.shell import ShellTool
 from hydra_system.tools.web import WebTool
 from hydra_system.tools.workspace import WorkspaceTools, _sha256
 
+SUPPORTED_TOOLS: frozenset[str] = frozenset(
+    {
+        "workspace.list",
+        "workspace.stat",
+        "workspace.read",
+        "workspace.stage_write",
+        "shell.run",
+        "web.fetch",
+        "mcp.connect",
+        "mcp.call",
+    }
+)
+
 
 class ToolBus:
     def __init__(
@@ -31,6 +46,9 @@ class ToolBus:
         *,
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
+        shell_allowlist: frozenset[str] | None = None,
+        web_tool: WebTool | None = None,
+        mcp_gateway: McpGateway | None = None,
     ) -> None:
         self.database = database or Database()
         self.database.ensure_schema()
@@ -39,6 +57,10 @@ class ToolBus:
         self._requests = ToolRequestRepository()
         self._approvals = ApprovalRepository()
         self._events = EventRepository()
+        self._tasks = TaskRepository()
+        self._shell_allowlist = shell_allowlist
+        self._web_tool = web_tool
+        self._mcp_gateway = mcp_gateway
 
     def request(
         self,
@@ -51,16 +73,39 @@ class ToolBus:
         turn_id: str | None = None,
         expires_at: datetime | None = None,
     ) -> ToolRequest:
-        del workspace_root
-        if tool_name not in {
-            "workspace.list",
-            "workspace.stat",
-            "workspace.read",
-            "workspace.stage_write",
-            "shell.run",
-            "web.fetch",
-        }:
+        if tool_name not in SUPPORTED_TOOLS:
             raise ToolError(f"Unsupported tool: {tool_name}")
+
+        self._validate_task_permission(task_id, tool_name, record_denial=True)
+        if tool_name == "shell.run":
+            executable = _required(arguments, "executable")
+            raw_args = arguments.get("arguments", [])
+            if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
+                raise ToolError("shell.run arguments must be a string array")
+            ShellTool(Path(workspace_root), allowlist=self._shell_allowlist).validate_executable(
+                executable
+            )
+            _validate_shell_bounds(arguments)
+        elif tool_name == "web.fetch":
+            _required(arguments, "url")
+            method = str(arguments.get("method", "GET")).upper()
+            if method not in {"GET", "HEAD"}:
+                raise ToolError("web.fetch only permits GET and HEAD")
+        elif tool_name in {"mcp.connect", "mcp.call"}:
+            server = _required(arguments, "server")
+            if self._mcp_gateway is None or not self._mcp_gateway.is_configured(server):
+                self._event(
+                    task_id,
+                    "tool_request.denied",
+                    {"tool_name": tool_name, "server": server, "reason": "mcp_server_unconfigured"},
+                )
+                raise ToolError("MCP server is not configured")
+            if tool_name == "mcp.call":
+                _required(arguments, "tool")
+                mcp_args = arguments.get("arguments", {})
+                if not isinstance(mcp_args, dict):
+                    raise ToolError("mcp.call arguments must be an object")
+
         canonical = encode_json(arguments)
         now = self._clock()
         request = ToolRequest(
@@ -102,20 +147,40 @@ class ToolBus:
             raise ToolError("Tool request approval expired")
 
         if request.status is ToolRequestStatus.REJECTED:
+            self._event(
+                request.task_id,
+                "tool_request.denied",
+                {"tool_request_id": request.id, "tool_name": request.tool_name, "reason": "rejected"},
+            )
             raise ToolError("Tool request was rejected")
         if request.status in {ToolRequestStatus.COMPLETED, ToolRequestStatus.FAILED}:
             raise ToolError("Tool request has already been consumed")
 
+        self._validate_task_permission(request.task_id, request.tool_name, record_denial=True)
+
         secret_inclusion = request.arguments.get("_include_secret") is True
         write_request = request.tool_name in {"workspace.stage_write", "workspace.apply_write"}
-        approval_required = write_request or secret_inclusion or request.tool_name in {"shell.run", "web.fetch"}
+        approval_required = (
+            write_request
+            or secret_inclusion
+            or request.tool_name in {"shell.run", "web.fetch", "mcp.connect", "mcp.call"}
+        )
         approved_hash: str | None = None
         if approval_required:
-            if request.status is not ToolRequestStatus.APPROVED:
-                if request.tool_name == "workspace.stage_write":
-                    pass
-                else:
-                    raise ToolError("Tool request requires operator approval")
+            if (
+                request.status is not ToolRequestStatus.APPROVED
+                and request.tool_name != "workspace.stage_write"
+            ):
+                self._event(
+                    request.task_id,
+                    "tool_request.denied",
+                    {
+                        "tool_request_id": request.id,
+                        "tool_name": request.tool_name,
+                        "reason": "approval_required",
+                    },
+                )
+                raise ToolError("Tool request requires operator approval")
             with self.database.connection() as connection:
                 approval = self._approvals.get_for_request(connection, request.id)
             if approval is not None:
@@ -150,30 +215,82 @@ class ToolBus:
             elif request.tool_name == "shell.run":
                 executable = _required(request.arguments, "executable")
                 raw_args = request.arguments.get("arguments", [])
-                if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
+                if not isinstance(raw_args, list) or not all(
+                    isinstance(item, str) for item in raw_args
+                ):
                     raise ToolError("shell.run arguments must be a string array")
-                result = ShellTool(Path(workspace_root)).run(
-                    executable, raw_args, cwd=str(request.arguments.get("cwd", ".")),
-                    timeout_seconds=_number(request.arguments.get("timeout_seconds", 30), float),
-                    output_limit=int(_number(request.arguments.get("output_limit", 100_000), float)),
+                result = ShellTool(
+                    Path(workspace_root), allowlist=self._shell_allowlist
+                ).run(
+                    executable,
+                    raw_args,
+                    cwd=str(request.arguments.get("cwd", ".")),
+                    timeout_seconds=_number(request.arguments.get("timeout_seconds", 30.0)),
+                    output_limit=int(_number(request.arguments.get("output_limit", 100_000))),
                 )
-                data = result.__dict__ if hasattr(result, "__dict__") else {
-                    "executable": result.executable, "arguments": result.arguments,
-                    "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
-                    "timed_out": result.timed_out, "truncated": result.truncated,
-                }
+                data = result.to_dict()
             elif request.tool_name == "web.fetch":
-                data = WebTool().fetch(_required(request.arguments, "url"), method=str(request.arguments.get("method", "GET")))
+                web_tool = self._web_tool or WebTool()
+                data = web_tool.fetch(
+                    _required(request.arguments, "url"),
+                    method=str(request.arguments.get("method", "GET")),
+                )
+            elif request.tool_name == "mcp.connect":
+                if self._mcp_gateway is None:
+                    raise ToolError("MCP gateway is not configured")
+                server = _required(request.arguments, "server")
+                tools_list = self._mcp_gateway.connect(server)
+                self._event(
+                    request.task_id,
+                    "mcp.connected",
+                    {
+                        "tool_request_id": request.id,
+                        "server": server,
+                        "discovered_tools": [tool.name for tool in tools_list],
+                    },
+                )
+                data = {
+                    "server": server,
+                    "tools": [
+                        {"name": tool.name, "description": tool.description}
+                        for tool in tools_list
+                    ],
+                }
+            elif request.tool_name == "mcp.call":
+                if self._mcp_gateway is None:
+                    raise ToolError("MCP gateway is not configured")
+                server = _required(request.arguments, "server")
+                mcp_tool_name = _required(request.arguments, "tool")
+                raw_mcp_args = request.arguments.get("arguments", {})
+                if not isinstance(raw_mcp_args, dict):
+                    raise ToolError("mcp.call arguments must be an object")
+                raw_timeout = request.arguments.get("timeout_seconds")
+                timeout_override = _number(raw_timeout) if raw_timeout is not None else None
+                mcp_result = self._mcp_gateway.call(
+                    server, mcp_tool_name, raw_mcp_args, timeout_seconds=timeout_override
+                )
+                if not mcp_result.ok:
+                    error_msg = mcp_result.error or (
+                        "MCP tool call timed out" if mcp_result.timed_out else "MCP tool failed"
+                    )
+                    self._fail(request, error_msg)
+                    return ToolResult(request.id, False, {}, error_msg)
+                data = mcp_result.content
             else:
                 raise ToolError(f"Unsupported tool: {request.tool_name}")
         except ToolError as error:
             if request.status is ToolRequestStatus.APPROVED:
                 self._fail(request, str(error))
             else:
-                self._event(request.task_id, "tool_request.failed", {
-                    "tool_request_id": request.id,
-                    "error": str(error),
-                })
+                self._event(
+                    request.task_id,
+                    "tool_request.failed",
+                    {
+                        "tool_request_id": request.id,
+                        "tool_name": request.tool_name,
+                        "error": str(error),
+                    },
+                )
             return ToolResult(request.id, False, {}, str(error))
 
         if request.status is ToolRequestStatus.APPROVED or request.tool_name in {
@@ -181,10 +298,7 @@ class ToolBus:
             "workspace.stat",
             "workspace.read",
         }:
-            if isinstance(data, dict):
-                result_data = data
-            else:
-                result_data = {"items": data}
+            result_data = data if isinstance(data, dict) else {"items": data}
             self._complete(request, result_data)
         return ToolResult(request.id, True, data)
 
@@ -248,6 +362,36 @@ class ToolBus:
                 if item.status is ToolRequestStatus.PENDING
             ]
 
+    def _validate_task_permission(
+        self, task_id: str, tool_name: str, *, record_denial: bool
+    ) -> None:
+        if tool_name not in {"shell.run", "web.fetch"}:
+            return
+        with self.database.connection() as connection:
+            task = self._tasks.get(connection, task_id)
+        if task is None:
+            raise ToolError("Task not found")
+        if tool_name == "shell.run" and not task.allow_shell:
+            if record_denial:
+                self._event(
+                    task_id,
+                    "tool_request.denied",
+                    {"tool_name": tool_name, "reason": "shell_disabled_for_task"},
+                )
+            raise ToolError(
+                "Shell execution is disabled for this task; enable it with --allow-shell."
+            )
+        if tool_name == "web.fetch" and not task.allow_network:
+            if record_denial:
+                self._event(
+                    task_id,
+                    "tool_request.denied",
+                    {"tool_name": tool_name, "reason": "network_disabled_for_task"},
+                )
+            raise ToolError(
+                "Web/network tools are disabled for this task; enable them with --allow-network."
+            )
+
     def _apply_with_reconciliation(
         self,
         tools: WorkspaceTools,
@@ -299,7 +443,11 @@ class ToolBus:
                 connection,
                 task_id=request.task_id,
                 event_type="tool_request.failed",
-                payload={"tool_request_id": request.id, "error": error},
+                payload={
+                    "tool_request_id": request.id,
+                    "tool_name": request.tool_name,
+                    "error": error,
+                },
                 timestamp=now,
             )
 
@@ -322,7 +470,16 @@ def _required(arguments: dict[str, object], key: str) -> str:
     return value
 
 
-def _number(value: object, converter: type[float]) -> float:
+def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ToolError("Numeric tool argument is invalid")
-    return converter(value)
+    return float(value)
+
+
+def _validate_shell_bounds(arguments: dict[str, object]) -> None:
+    timeout = _number(arguments.get("timeout_seconds", 30.0))
+    if not 0.1 <= timeout <= 300.0:
+        raise ToolError("Shell timeout must be between 0.1 and 300 seconds")
+    output_limit = int(_number(arguments.get("output_limit", 100_000)))
+    if not 1 <= output_limit <= 5_000_000:
+        raise ToolError("Shell output limit is invalid")

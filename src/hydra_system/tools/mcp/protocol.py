@@ -18,11 +18,19 @@ class McpCallResult:
     ok: bool
     content: object
     error: str | None = None
+    timed_out: bool = False
+    truncated: bool = False
 
 
 class McpSession(Protocol):
     def discover(self) -> list[McpTool]: ...
 
-    def call(self, tool_name: str, arguments: dict[str, object]) -> McpCallResult: ...
+    def call(
+        self,
+        tool_name: str,
+        arguments: dict[str, object],
+        *,
+        timeout_seconds: float = 30.0,
+    ) -> McpCallResult: ...
 
     def close(self) -> None: ...

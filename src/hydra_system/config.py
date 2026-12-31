@@ -107,8 +107,20 @@ class McpServerConfig(StrictConfigModel):
 
     @field_validator("executable")
     @classmethod
-    def validate_stdio_executable(cls, value: str | None, info: object) -> str | None:
+    def validate_stdio_executable(cls, value: str | None) -> str | None:
         return value.strip() if value else value
+
+    def model_post_init(self, __context: object, /) -> None:
+        if self.transport == "stdio":
+            if not self.executable:
+                raise ValueError("stdio MCP servers require an explicit executable")
+            if self.endpoint is not None:
+                raise ValueError("stdio MCP servers must not specify an HTTP endpoint")
+        else:
+            if not self.endpoint:
+                raise ValueError("streamable_http MCP servers require an explicit endpoint")
+            if self.executable is not None:
+                raise ValueError("streamable_http MCP servers must not specify an executable")
 
 
 class McpConfig(StrictConfigModel):
@@ -118,8 +130,18 @@ class McpConfig(StrictConfigModel):
 class ExecutionConfig(StrictConfigModel):
     max_review_rounds: int = Field(default=3, ge=1, le=10)
     require_hosted_provider_consent_per_task: bool = True
+    allow_non_loopback_ollama: bool = False
     require_approval_for_network: bool = True
     require_approval_for_workspace_writes: bool = True
+    allow_shell_execution: bool = False
+    allow_network_tools: bool = False
+    shell_executable_allowlist: list[NonEmptyString] = Field(
+        default_factory=lambda: ["python", "python.exe", "git", "git.exe"]
+    )
+    shell_timeout_seconds: float = Field(default=30.0, ge=0.1, le=300.0)
+    shell_output_limit: int = Field(default=100_000, ge=1, le=5_000_000)
+    web_max_bytes: int = Field(default=2_000_000, ge=1, le=20_000_000)
+    web_timeout_seconds: float = Field(default=20.0, ge=0.5, le=120.0)
 
 
 class HydraConfig(StrictConfigModel):
@@ -159,6 +181,8 @@ max_review_rounds = 3
 require_hosted_provider_consent_per_task = true
 require_approval_for_network = true
 require_approval_for_workspace_writes = true
+allow_shell_execution = false
+allow_network_tools = false
 '''
 
 

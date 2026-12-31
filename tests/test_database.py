@@ -60,7 +60,9 @@ def test_migration_applies_schema_to_unversioned_database(tmp_path: Path) -> Non
 def test_transaction_rolls_back_all_writes(database: Database) -> None:
     with pytest.raises(RuntimeError, match="force rollback"), database.transaction() as connection:
         connection.execute(
-            "INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tasks "
+            "(id, objective, workspace_root, status, current_version, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("rollback", "objective", ".", "created", 1, "t", "t"),
         )
         raise RuntimeError("force rollback")

@@ -16,8 +16,9 @@ class TaskRepository:
         connection.execute(
             """
             INSERT INTO tasks (
-                id, objective, workspace_root, status, current_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                id, objective, workspace_root, status, current_version,
+                created_at, updated_at, allow_shell, allow_network, hosted_provider_consent
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task.id,
@@ -27,6 +28,9 @@ class TaskRepository:
                 task.current_version,
                 format_timestamp(task.created_at),
                 format_timestamp(task.updated_at),
+                int(task.allow_shell),
+                int(task.allow_network),
+                int(task.hosted_provider_consent),
             ),
         )
 
@@ -98,12 +102,48 @@ class TaskRepository:
         )
         return cursor.rowcount == 1
 
+    def set_tool_permissions(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        task_id: str,
+        allow_shell: bool,
+        allow_network: bool,
+        updated_at: datetime,
+    ) -> bool:
+        cursor = connection.execute(
+            """
+            UPDATE tasks SET allow_shell = ?, allow_network = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (int(allow_shell), int(allow_network), format_timestamp(updated_at), task_id),
+        )
+        return cursor.rowcount == 1
+
+    def set_hosted_consent(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        task_id: str,
+        granted: bool,
+        updated_at: datetime,
+    ) -> bool:
+        cursor = connection.execute(
+            """
+            UPDATE tasks SET hosted_provider_consent = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (int(granted), format_timestamp(updated_at), task_id),
+        )
+        return cursor.rowcount == 1
+
     def delete(self, connection: sqlite3.Connection, task_id: str) -> bool:
         cursor = connection.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cursor.rowcount == 1
 
     @staticmethod
     def _to_task(row: sqlite3.Row) -> Task:
+        keys = row.keys()
         return Task(
             id=str(row["id"]),
             objective=str(row["objective"]),
@@ -112,4 +152,11 @@ class TaskRepository:
             current_version=int(row["current_version"]),
             created_at=parse_timestamp(str(row["created_at"])),
             updated_at=parse_timestamp(str(row["updated_at"])),
+            allow_shell=bool(row["allow_shell"]) if "allow_shell" in keys else False,
+            allow_network=bool(row["allow_network"]) if "allow_network" in keys else False,
+            hosted_provider_consent=(
+                bool(row["hosted_provider_consent"])
+                if "hosted_provider_consent" in keys
+                else False
+            ),
         )

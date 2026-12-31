@@ -25,12 +25,15 @@ from hydra_system.domain.tasks import (
 )
 from hydra_system.orchestration.prompts import system_prompt_for
 from hydra_system.providers.protocol import ModelProvider, ProviderGenerationError
+from hydra_system.providers.registry import is_hosted_provider
 from hydra_system.storage.agent_turn_repository import AgentTurnRepository
 from hydra_system.storage.database import Database
 from hydra_system.storage.encoding import decode_json_object, encode_json
 from hydra_system.storage.event_repository import EventRepository
 from hydra_system.storage.state_repository import StateRepository
 from hydra_system.storage.task_repository import TaskRepository
+from hydra_system.tools.bus import ToolBus
+from hydra_system.tools.protocol import RiskClass, ToolError
 
 _ROLE_ORDER = (AgentRole.PLANNER, AgentRole.BUILDER, AgentRole.REVIEWER)
 
@@ -50,22 +53,40 @@ class AgentRunner:
     def __init__(
         self,
         database: Database | None,
-        provider: ModelProvider,
+        provider: ModelProvider | None = None,
         *,
+        provider_resolver: Callable[[AgentRole], ModelProvider] | None = None,
+        tool_bus: ToolBus | None = None,
+        require_hosted_consent: bool = True,
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        if provider is None and provider_resolver is None:
+            raise ValueError("Either provider or provider_resolver must be supplied")
         self.database = database or Database()
         self.database.ensure_schema()
         self.provider = provider
+        self._provider_resolver = provider_resolver
+        self._tool_bus = tool_bus
+        self._require_hosted_consent = require_hosted_consent
         self._id_factory = id_factory or (lambda: str(uuid4()))
         self._clock = clock or (lambda: datetime.now(UTC))
         self._tasks = TaskRepository()
         self._states = StateRepository()
         self._events = EventRepository()
         self._turns = AgentTurnRepository()
-        if not provider.provider_name.strip() or not provider.model_name.strip():
+        if provider is not None and (not provider.provider_name.strip() or not provider.model_name.strip()):
             raise ValueError("Provider and model names cannot be empty")
+
+    def _resolve_provider(self, role: AgentRole) -> ModelProvider:
+        selected = (
+            self._provider_resolver(role)
+            if self._provider_resolver is not None
+            else self.provider
+        )
+        if selected is None or not selected.provider_name.strip() or not selected.model_name.strip():
+            raise ValueError(f"Provider and model names cannot be empty for role {role.value}")
+        return selected
 
     def run(self, task_id: str, *, max_review_rounds: int = 3) -> TaskRunResult:
         """Start a created task; an already-running task must use resume."""
@@ -84,6 +105,18 @@ class AgentRunner:
         """Continue from the latest committed turn without replaying completed turns."""
         self._validate_round_limit(max_review_rounds)
         task = self._get_task(task_id)
+        if task.status is TaskStatus.AWAITING_APPROVAL:
+            if self._tool_bus is not None and self._tool_bus.pending(task_id):
+                return self._result(
+                    task_id,
+                    "Task is awaiting operator approval for pending tool request(s).",
+                )
+            self._change_status(
+                task_id,
+                TaskStatus.RUNNING,
+                "Pending approvals resolved; resuming task execution.",
+            )
+            return self._execute(task_id, max_review_rounds)
         if task.status is not TaskStatus.RUNNING:
             if task.status is TaskStatus.CANCELLED:
                 with self.database.connection() as connection:
@@ -183,19 +216,69 @@ class AgentRunner:
                 next_round, next_role = self._next_turn(latest)
             if next_round > max_review_rounds:
                 raise TaskExecutionStateError("The task has advanced beyond its review-round limit.")
+            selected_provider = self._resolve_provider(next_role)
+            if (
+                self._require_hosted_consent
+                and is_hosted_provider(selected_provider.provider_name)
+                and not task.hosted_provider_consent
+            ):
+                self._record_hosted_consent_required(task_id, next_role, selected_provider)
+                return self._result(
+                    task_id,
+                    f"Hosted provider '{selected_provider.provider_name}' requires task-level "
+                    "operator consent before sending task data.",
+                    error_code="hosted_consent_required",
+                )
             state = self._get_state(task_id, task.current_version)
-            request, turn = self._start_turn(task, state, next_round, next_role)
+            request, turn = self._start_turn(task, state, next_round, next_role, selected_provider)
             try:
-                generation = self.provider.generate(request)
+                generation = selected_provider.generate(request)
             except KeyboardInterrupt:
                 self._mark_cancelled(task_id, turn)
                 return self._result(task_id, "Execution cancelled by the operator.")
-            except ProviderGenerationError:
-                self._mark_failed(task_id, turn, "provider_error")
+            except ProviderGenerationError as error:
+                code = error.code or "provider_error"
+                self._mark_failed(task_id, turn, code)
                 return self._result(
                     task_id,
                     "Provider call failed; the task is marked failed.",
-                    error_code="provider_error",
+                    error_code=code,
+                )
+
+            if generation.tool_proposals and self._tool_bus is not None:
+                staged_ids = self._stage_tool_proposals(task, turn, generation.tool_proposals)
+                if staged_ids is None:
+                    self._mark_failed(task_id, turn, "invalid_tool_proposal")
+                    return self._result(
+                        task_id,
+                        "Model emitted an invalid tool proposal; the task is marked failed.",
+                        error_code="invalid_tool_proposal",
+                    )
+                if not self._commit_turn(
+                    task,
+                    state,
+                    turn,
+                    GenerationResult(
+                        role=generation.role,
+                        provider=generation.provider,
+                        model=generation.model,
+                        text=generation.text or "Staged tool proposals for operator approval.",
+                        usage=generation.usage,
+                        finish_status=generation.finish_status,
+                        review_decision=generation.review_decision,
+                    ),
+                ):
+                    return self._result(
+                        task_id, "Task was cancelled before the turn could be committed."
+                    )
+                self._change_status(
+                    task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    f"Staged {len(staged_ids)} tool proposal(s) for operator approval.",
+                )
+                return self._result(
+                    task_id,
+                    f"Staged {len(staged_ids)} tool proposal(s); operator approval is required.",
                 )
 
             error_code = self._validate_generation(request, generation)
@@ -269,7 +352,12 @@ class AgentRunner:
         return latest.round + 1, AgentRole.PLANNER
 
     def _start_turn(
-        self, task: Task, state: StateVersion, round_number: int, role: AgentRole
+        self,
+        task: Task,
+        state: StateVersion,
+        round_number: int,
+        role: AgentRole,
+        selected_provider: ModelProvider,
     ) -> tuple[GenerationRequest, AgentTurn]:
         timestamp = self._clock()
         turn_id = self._id_factory()
@@ -283,8 +371,8 @@ class AgentRunner:
             state_version=state.version,
             snapshot_json=encode_json(state.state),
             system_prompt=system_prompt_for(role),
-            provider_name=self.provider.provider_name,
-            model_name=self.provider.model_name,
+            provider_name=selected_provider.provider_name,
+            model_name=selected_provider.model_name,
         )
         turn = AgentTurn(
             id=turn_id,
@@ -292,8 +380,8 @@ class AgentRunner:
             state_version=state.version,
             round=round_number,
             role=role,
-            provider=self.provider.provider_name,
-            model=self.provider.model_name,
+            provider=selected_provider.provider_name,
+            model=selected_provider.model_name,
             started_at=timestamp,
             ended_at=None,
             status=TurnStatus.RUNNING,
@@ -583,6 +671,69 @@ class AgentRunner:
                     },
                     timestamp=timestamp,
                 )
+
+    def _record_hosted_consent_required(
+        self, task_id: str, role: AgentRole, selected_provider: ModelProvider
+    ) -> None:
+        timestamp = self._clock()
+        with self.database.transaction() as connection:
+            current = self._tasks.get(connection, task_id)
+            if current is None or current.status is not TaskStatus.RUNNING:
+                return
+            self._tasks.update_status(
+                connection,
+                task_id=task_id,
+                expected_status=TaskStatus.RUNNING,
+                new_status=TaskStatus.NEEDS_OPERATOR_REVIEW,
+                updated_at=timestamp,
+            )
+            self._events.append(
+                connection,
+                task_id=task_id,
+                event_type="provider.consent_required",
+                payload={
+                    "role": role.value,
+                    "provider": selected_provider.provider_name,
+                    "model": selected_provider.model_name,
+                },
+                timestamp=timestamp,
+            )
+
+    def _stage_tool_proposals(
+        self,
+        task: Task,
+        turn: AgentTurn,
+        proposals: tuple[dict[str, object], ...],
+    ) -> list[str] | None:
+        assert self._tool_bus is not None
+        staged_ids: list[str] = []
+        for proposal in proposals:
+            tool_name = proposal.get("tool_name")
+            arguments = proposal.get("arguments")
+            if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+                return None
+            risk = (
+                RiskClass.DESTRUCTIVE
+                if tool_name == "shell.run"
+                else RiskClass.NETWORK
+                if tool_name.startswith(("web.", "mcp."))
+                else RiskClass.WRITE
+                if "write" in tool_name
+                else RiskClass.READ
+            )
+            try:
+                req = self._tool_bus.request(
+                    task.id,
+                    task.workspace_root,
+                    tool_name,
+                    arguments,
+                    risk,
+                    turn_id=turn.id,
+                )
+            except ToolError:
+                return None
+            staged_ids.append(req.id)
+        return staged_ids
 
     def _result(
         self, task_id: str, message: str, *, error_code: str | None = None
